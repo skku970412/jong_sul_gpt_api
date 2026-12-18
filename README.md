@@ -4,45 +4,60 @@
 
 [인식 요청 처리](backend/app/routers/plates.py) · [카메라 워커 구현](camera-capture/main.py) · [전체 시스템 보고서](report-totalsystem/total-system-report.md)
 
-**인식과 인증을 따로 확인하세요.** 인식 단계가 성공해도 차량 번호나 촬영 시각이 예약과 맞지 않으면 충전 승인 단계에서 실패합니다. 외부 API 모드는 이미지가 외부로 전송되고 호출 비용이 발생할 수 있습니다.
+## 1. 서비스 간 요청 경로
 
-## 예약 화면 실행
+| 순서 | 호출 | 요청 내용 | 판단할 결과 |
+| --- | --- | --- | --- |
+| 1 | `POST /api/license-plates` | 이미지 파일을 `image` 필드로 전송 | 번호판을 읽었는가? |
+| 2 | `POST /api/plates/match` | 인식한 `plate`와 촬영 시각 `timestamp` | 그 시각에 유효한 예약인가? |
+| 3 | 시리얼 전송 | 승인 결과와 장치 설정 | 연결한 장치가 신호를 받았는가? |
 
-Python, Node.js와 npm을 준비합니다. 아래 명령은 저장소 루트에서 실행합니다. 로컬 데모에서는 별도의 SQLite 파일을 사용하고 관리자 계정 정보는 [서버 설정](backend/app/config.py)에 맞춰 환경 변수로 지정하세요.
+번호 인식이 성공해도 매칭은 실패할 수 있습니다. [인식 처리](backend/app/routers/plates.py)와 [예약 판정](backend/app/routers/reservations.py)을 따로 검사할 수 있게 구성했습니다.
+
+## 2. 인식 방식 선택
+
+| 방식 | 서버 설정 | 데이터 흐름 |
+| --- | --- | --- |
+| GPT API | `PLATE_SERVICE_MODE=gptapi`, `OPENAI_API_KEY` | 이미지가 설정한 모델로 전송됩니다. `PLATE_OPENAI_MODEL`로 모델을 지정합니다. |
+| 별도 HTTP 서비스 | `PLATE_SERVICE_MODE=http`, `PLATE_SERVICE_URL` | 업로드한 이미지를 [외부 인식 서비스](docs/plate-service.md)에 전달합니다. |
+
+카메라 워커가 이미지를 보내는 주소와 예약 서버가 추론을 위임하는 주소를 구분하세요. 예를 들어 워커는 `http://localhost:8000/api/license-plates`를 호출하고, HTTP 모드의 서버는 `http://127.0.0.1:8001/v1/recognize`를 호출합니다. 예약 서버가 자기 자신을 다시 호출하지 않도록 서버의 `PLATE_SERVICE_URL`을 확인합니다.
+
+GPT 모드는 이미지가 외부로 전송되고 호출 비용이 발생할 수 있습니다. 서버 환경 변수는 실행 전에 설정합니다.
+
+## 3. 예약 서버와 두 화면 실행
+
+Python, Node.js, npm을 준비하고 저장소 루트에서 실행합니다. [설치 스크립트](setup.sh)가 Python 가상환경과 웹 의존성을 준비합니다. 데모 데이터는 별도 SQLite 파일에 저장합니다.
 
 ```sh
 bash setup.sh
 DATABASE_URL=sqlite:///./demo-local.db AUTO_SEED_SESSIONS=1 bash run.sh
 ```
 
-Windows PowerShell에서는 [setup.ps1](setup.ps1)과 [run.ps1](run.ps1)을 순서대로 실행할 수 있습니다. 두 Vite 서버의 실제 주소는 터미널에 표시됩니다. 포트가 바뀌면 `CORS_ORIGINS`와 `VITE_API_BASE`를 확인하세요.
+Windows에서는 [setup.ps1](setup.ps1)과 [run.ps1](run.ps1)을 순서대로 실행할 수 있습니다. 접속 주소는 각 Vite 서버가 출력한 값을 사용하세요. 관리자 설정과 허용 주소는 [환경 설정](backend/app/config.py)에서 확인합니다.
 
-| 확인 지점 | 기대하는 동작 |
+| 구성 요소 | 확인 방법 |
 | --- | --- |
-| `http://localhost:8000/health` | FastAPI 서버가 `ok` 상태를 반환합니다. |
-| [사용자 화면](user-front/) | 빈 시간대를 선택해 예약하고 내역을 조회합니다. |
-| [관리자 화면](admin-front/) | 같은 세션과 시간대에 해당 예약이 표시됩니다. |
-| [예약 API](backend/app/routers/reservations.py) | 예약을 취소하면 사용 가능한 시간대에 다시 나타납니다. |
+| [FastAPI 서버](backend/app/main.py) | `http://localhost:8000/health`가 `ok`를 반환하는지 확인합니다. |
+| [사용자 화면](user-front/) | 테스트 차량으로 빈 시간대를 예약합니다. |
+| [관리자 화면](admin-front/) | 같은 세션, 차량, 시간대의 예약이 나타나는지 확인합니다. |
 
-예약 데이터는 UTC로 처리하고 화면은 `BUSINESS_TIMEZONE`에 맞춰 표시합니다. 기본 시간대는 `Asia/Seoul`입니다.
+웹에서만 요청이 실패하면 `VITE_API_BASE`가 서버 주소를 가리키는지, 실제 Vite 포트가 `CORS_ORIGINS`에 들어 있는지 확인하세요.
 
-## 인식 서비스 선택
+## 4. 이미지 한 장으로 구간별 확인
 
-| 모드 | 준비할 설정 |
-| --- | --- |
-| `PLATE_SERVICE_MODE=gptapi` | 서버 환경에서 `OPENAI_API_KEY`를 설정합니다. 모델은 `PLATE_OPENAI_MODEL`로 선택합니다. |
-| `PLATE_SERVICE_MODE=http` | `PLATE_SERVICE_URL`에 별도 인식 서버의 전체 URL을 지정합니다. 예를 들어 `http://127.0.0.1:8001/v1/recognize`를 사용합니다. |
+테스트 이미지를 저장소 루트에서 전송합니다.
 
-HTTP 모드에서 URL을 예약 서버 자신의 `/api/license-plates`로 지정하면 요청이 반복될 수 있습니다. [인식 서비스 규격](docs/plate-service.md)과 외부 서버의 응답 형식을 맞추세요.
+```sh
+curl -F "image=@example.jpg" http://localhost:8000/api/license-plates
+```
 
-## 번호판과 예약 대조
+응답에서 인식한 차량 번호를 확인한 뒤 예약 판정을 별도로 요청합니다.
 
-[인식 라우터](backend/app/routers/plates.py)는 `POST /api/license-plates`로 이미지를 받습니다. 인식한 번호와 촬영 시각을 `POST /api/plates/match`에 전달하면 서버가 해당 시간대의 예약을 찾습니다.
+아래 예시의 `plate`와 `timestamp`를 테스트 예약의 차량 번호와 시간으로 바꾸세요. 시각에 포함된 `+09:00`은 한국 시간임을 나타냅니다.
 
-[매칭 검증 기록](docs/plate-match-verification.md)에서 일치한 경우와 실패한 경우를 비교할 수 있습니다. 인식 문자열이 맞는데도 예약이 조회되지 않으면 촬영 시각, 시간대, 예약 시작·종료 시각부터 확인하세요.
+```sh
+curl -H 'Content-Type: application/json' -d '{"plate":"12가3456","timestamp":"2026-06-01T14:15:00+09:00"}' http://localhost:8000/api/plates/match
+```
 
-## 카메라와 하드웨어
-
-- [카메라 워커](camera-capture/README.md)에서 `--list-cameras`로 촬영 장치를 확인합니다. `--skip-firebase`는 Firebase 신호 대기만 건너뜁니다. 인식 서버와 카메라 설정은 별도로 필요합니다.
-- 외부 인식 서비스를 사용할 때는 전송 권한이 있는 테스트 이미지를 준비합니다. 서비스 계정 JSON과 API 키는 프로젝트 밖에서 관리합니다.
-- [펌웨어](total_system/total_system.ino)는 예약 매칭 이후 동작하는 XY 스테이지와 충전 제어를 담당합니다. 하드웨어를 연결하기 전에는 웹 예약과 매칭 응답까지만 확인할 수 있습니다.
+[테스트 기록](docs/plate-match-verification.md)처럼 `match`가 참인 경우에만 장치 제어로 넘어갑니다. 자동 촬영을 연결하기 전에 [워커](camera-capture/README.md)의 `--recognition-url`과 `--match-url`을 확인합니다. `--report-dir`의 실행 기록과 [펌웨어](total_system/total_system.ino)의 수신 상태를 대조하면 인식 실패와 시리얼 전송 실패를 구분할 수 있습니다.
